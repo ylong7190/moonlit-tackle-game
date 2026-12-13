@@ -1,0 +1,6 @@
+[
+  { "name": "1-title.png", "query": "?shot=title&seed=7" },
+  { "name": "2-cast.png", "query": "?shot=cast&seed=7" },
+  { "name": "3-reel.png", "query": "?shot=reel&seed=7" },
+  { "name": "4-log.png", "query": "?shot=log&seed=7" }
+]
