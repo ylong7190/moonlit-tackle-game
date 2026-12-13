@@ -22,6 +22,18 @@ import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTE
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
+// Moonlit Tackle entry point: the playable game lives in game/ as plain static
+// files (index.html plus src/main.js, no build step and no network requests),
+// and screenshots/ holds the four staged scenes the log and title screens use.
+// This program only assembles the submission dossier from those folders; all
+// gameplay — casting, the tension meter, the shop, the catch log with habitat
+// clues and weight records, Perfect casts and the achievement toasts — runs
+// client-side in the browser from game/src/main.js.
+const ENTRY_TITLE = 'Moonlit Tackle';
+const ENTRY_TAGLINE = 'a quiet fishing game with auto-save and Perfect casts';
+console.log(`${ENTRY_TITLE} — ${ENTRY_TAGLINE}`);
+console.log('assembling dossier from game/ and screenshots/ …');
+
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
