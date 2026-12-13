@@ -732,6 +732,250 @@ function draw() {
   drawTitle();
 }
 
+// ---- Achievements, lifetime stats and session goals ----
+// A small progression layer on top of the core loop: lifetime counters are
+// kept in their own localStorage slot so they survive alongside the main
+// save, milestones pop a toast in the corner, and the log panel footer
+// summarises the angler's career so far.
+const STATS_KEY = 'moonlit-tackle-stats-v1';
+const stats = {
+  casts: 0, perfectCasts: 0, bites: 0, escapes: 0,
+  rareCatches: 0, legendaryCatches: 0, coinsEarned: 0,
+  heaviestKg: 0, heaviestName: '', nightCatches: 0, rainCatches: 0,
+  upgradesBought: 0, unlocked: {},
+};
+function saveStats() {
+  try { localStorage.setItem(STATS_KEY, JSON.stringify(stats)); } catch (e) { /* private mode */ }
+}
+function loadStats() {
+  try {
+    const raw = localStorage.getItem(STATS_KEY);
+    if (!raw) return;
+    const s = JSON.parse(raw);
+    if (!s || typeof s !== 'object') return;
+    for (const k of Object.keys(stats)) {
+      if (k === 'unlocked') {
+        if (s.unlocked && typeof s.unlocked === 'object') stats.unlocked = s.unlocked;
+      } else if (typeof stats[k] === 'number' && Number.isFinite(s[k])) {
+        stats[k] = Math.max(0, s[k]);
+      } else if (typeof stats[k] === 'string' && typeof s[k] === 'string') {
+        stats[k] = s[k];
+      }
+    }
+  } catch (e) { /* corrupted stats — start fresh */ }
+}
+loadStats();
+
+const ACHIEVEMENTS = [
+  { id: 'first-cast', icon: '🎣', name: 'First Cast', hint: 'Throw your first line',
+    test: () => stats.casts >= 1 },
+  { id: 'perfect-1', icon: '✨', name: 'Sweet Spot', hint: 'Land a Perfect cast',
+    test: () => stats.perfectCasts >= 1 },
+  { id: 'perfect-10', icon: '🌟', name: 'Sharpshooter', hint: 'Land 10 Perfect casts',
+    test: () => stats.perfectCasts >= 10 },
+  { id: 'catch-10', icon: '🐟', name: 'Getting the Hang of It', hint: 'Catch 10 fish',
+    test: () => state.catches >= 10 },
+  { id: 'catch-50', icon: '🐠', name: 'Dock Regular', hint: 'Catch 50 fish',
+    test: () => state.catches >= 50 },
+  { id: 'rare-1', icon: '💎', name: 'Something Shiny', hint: 'Catch a Rare-or-better fish',
+    test: () => stats.rareCatches >= 1 },
+  { id: 'legendary-1', icon: '👑', name: 'Starlight Legend', hint: 'Catch the Starlight Eel',
+    test: () => stats.legendaryCatches >= 1 },
+  { id: 'collector', icon: '📖', name: 'Full Logbook', hint: 'Catch every species once',
+    test: () => SPECIES.every(sp => (state.records[sp.name] || 0) > 0) },
+  { id: 'heavy-2kg', icon: '⚖️', name: 'Two-Kilo Club', hint: 'Land a fish over 2 kg',
+    test: () => stats.heaviestKg >= 2 },
+  { id: 'rich-1000', icon: '🪙', name: 'Coin Counter', hint: 'Earn 1,000 coins in total',
+    test: () => stats.coinsEarned >= 1000 },
+  { id: 'night-owl', icon: '🦉', name: 'Night Owl', hint: 'Catch 5 fish after dark',
+    test: () => stats.nightCatches >= 5 },
+  { id: 'rain-fisher', icon: '🌧️', name: 'Rain Fisher', hint: 'Catch 5 fish in the rain',
+    test: () => stats.rainCatches >= 5 },
+  { id: 'geared-up', icon: '🛒', name: 'Geared Up', hint: 'Buy 5 tackle upgrades',
+    test: () => stats.upgradesBought >= 5 },
+];
+const toasts = []; // {icon, name, t}
+function checkAchievements() {
+  for (const a of ACHIEVEMENTS) {
+    if (stats.unlocked[a.id]) continue;
+    let done = false;
+    try { done = !!a.test(); } catch (e) { done = false; }
+    if (done) {
+      stats.unlocked[a.id] = Date.now();
+      toasts.push({ icon: a.icon, name: a.name, t: 4.2 });
+      beep(1046, 0.14, 'triangle', 0.09);
+      setTimeout(() => beep(1568, 0.2, 'triangle', 0.09), 110);
+    }
+  }
+  saveStats();
+}
+function achievementCount() {
+  return ACHIEVEMENTS.filter(a => stats.unlocked[a.id]).length;
+}
+function nextAchievement() {
+  return ACHIEVEMENTS.find(a => !stats.unlocked[a.id]) || null;
+}
+
+// Wrap the core actions so the counters stay truthful without scattering
+// bookkeeping through the simulation code above.
+const coreCastLine = castLine;
+castLine = function () {
+  coreCastLine();
+  stats.casts++;
+  if (state.perfectCast) stats.perfectCasts++;
+  checkAchievements();
+};
+const coreHookFish = hookFish;
+hookFish = function () {
+  stats.bites++;
+  coreHookFish();
+  saveStats();
+};
+const coreLandCatch = landCatch;
+landCatch = function () {
+  const before = state.lastCatch;
+  coreLandCatch();
+  const c = state.lastCatch;
+  if (c && c !== before) {
+    stats.coinsEarned += c.value;
+    if (['Rare', 'Epic', 'Legendary'].includes(c.species.rarity)) stats.rareCatches++;
+    if (c.species.rarity === 'Legendary') stats.legendaryCatches++;
+    if (c.kg > stats.heaviestKg) { stats.heaviestKg = c.kg; stats.heaviestName = c.species.name; }
+    if (isNight()) stats.nightCatches++;
+    if (state.weather === 'rain') stats.rainCatches++;
+  }
+  checkAchievements();
+};
+const coreLoseFish = loseFish;
+loseFish = function (why) {
+  stats.escapes++;
+  coreLoseFish(why);
+  saveStats();
+};
+const coreBuy = buy;
+buy = function (i) {
+  const levelBefore = state[SHOP[i].key];
+  coreBuy(i);
+  if (state[SHOP[i].key] > levelBefore) stats.upgradesBought++;
+  checkAchievements();
+};
+
+// Toasts slide in at the top-right, under the Log/Shop buttons, and the
+// career summary rides along the bottom of the catch-log panel.
+function drawToasts(dt) {
+  for (let i = toasts.length - 1; i >= 0; i--) {
+    toasts[i].t -= dt;
+    if (toasts[i].t <= 0) toasts.splice(i, 1);
+  }
+  toasts.slice(0, 3).forEach((toast, i) => {
+    const slide = clamp((4.2 - toast.t) * 3, 0, 1);
+    const fade = clamp(toast.t, 0, 1);
+    const x = W - 18 - 300 * slide, y = 82 + i * 64;
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = 'rgba(24,36,18,0.92)';
+    roundRect(x, y, 300, 54, 13); ctx.fill();
+    ctx.strokeStyle = '#ffc83c'; ctx.lineWidth = 2;
+    roundRect(x, y, 300, 54, 13); ctx.stroke();
+    text(toast.icon, x + 16, y + 37, 26, '#ffffff');
+    text('Achievement unlocked', x + 54, y + 22, 14, '#ffd678', 'left', '700');
+    text(toast.name, x + 54, y + 44, 19, '#ffffff', 'left', '800');
+    ctx.globalAlpha = 1;
+  });
+}
+function careerLine() {
+  const parts = [
+    '🏆 ' + achievementCount() + '/' + ACHIEVEMENTS.length + ' achievements',
+    '✨ ' + stats.perfectCasts + ' perfect casts',
+    '🪙 ' + stats.coinsEarned + ' earned all-time',
+  ];
+  if (stats.heaviestName)
+    parts.push('⚖️ heaviest: ' + stats.heaviestName + ' ' + stats.heaviestKg + ' kg');
+  return parts.join('   ·   ');
+}
+const coreDrawHUD = drawHUD;
+let lastToastTick = performance.now();
+drawHUD = function () {
+  coreDrawHUD();
+  const now = performance.now();
+  drawToasts(Math.min(0.1, (now - lastToastTick) / 1000));
+  lastToastTick = now;
+  if (state.panel === 'log') {
+    const next = nextAchievement();
+    text(careerLine(), W / 2, 648, 17, 'rgba(255,214,120,0.92)', 'center', '700');
+    if (next) text('Next: ' + next.icon + ' ' + next.name + ' — ' + next.hint,
+      W / 2, 674, 16, 'rgba(188,216,234,0.85)', 'center');
+  }
+};
+
+// ---- Tide table and dockside forecast ----
+// The tide runs on its own slow cycle, offset from the day/night clock, so
+// the best fishing windows drift from one in-game day to the next. The badge
+// in the bottom-left corner tells the angler where the tide stands and what
+// the next change of weather is likely to bring, which pairs with the
+// habitat clues in the catch log: rain plus a rising tide at night is the
+// Starlight Eel's favourite combination.
+const TIDE_PERIOD = 360; // seconds for a full ebb-and-flood cycle
+const TIDE_PHASES = [
+  { until: 0.18, icon: '🌊', label: 'High tide', note: 'deep-water fish move in close' },
+  { until: 0.42, icon: '↘️', label: 'Ebbing', note: 'bait drifts out with the current' },
+  { until: 0.58, icon: '🏖️', label: 'Low tide', note: 'shallows warm up, minnows gather' },
+  { until: 0.82, icon: '↗️', label: 'Flooding', note: 'fresh water, hungry fish' },
+  { until: 1.01, icon: '🌊', label: 'High tide', note: 'deep-water fish move in close' },
+];
+function tidePhase() {
+  const t = (state.time % TIDE_PERIOD) / TIDE_PERIOD;
+  return TIDE_PHASES.find(p => t < p.until) || TIDE_PHASES[0];
+}
+function tideHeight() {
+  // Smooth 0..1 height for the little gauge, peaking at high tide.
+  const t = (state.time % TIDE_PERIOD) / TIDE_PERIOD;
+  return 0.5 + 0.5 * Math.cos(t * Math.PI * 2);
+}
+function forecastLine() {
+  const mins = Math.max(1, Math.round(state.weatherT / 6));
+  if (state.weather === 'rain')
+    return '🌧️ Rain easing in ~' + mins + ' min — trout and eels feed now';
+  return '☀️ Clear for ~' + mins + ' min — rain may follow';
+}
+function biteOutlook() {
+  // One-word summary of how promising the current conditions are, folding
+  // together weather, darkness, tide and the glow bait upgrade.
+  let score = 0;
+  if (state.weather === 'rain') score += 2;
+  if (isNight()) score += 2;
+  if (tidePhase().label === 'Flooding' || tidePhase().label === 'High tide') score += 1;
+  score += Math.min(2, state.bait);
+  if (state.perfectCast) score += 1;
+  if (score >= 6) return { word: 'Legendary', color: '#ffd700' };
+  if (score >= 4) return { word: 'Excellent', color: '#7fd08a' };
+  if (score >= 2) return { word: 'Fair', color: '#bcd8ea' };
+  return { word: 'Quiet', color: '#8aa4b8' };
+}
+function drawTideBadge() {
+  if (state.mode === 'title' || state.panel) return;
+  const phase = tidePhase();
+  const outlook = biteOutlook();
+  const x = 18, y = H - 118, w = 322, h = 100;
+  ctx.fillStyle = 'rgba(8,20,32,0.62)';
+  roundRect(x, y, w, h, 14); ctx.fill();
+  text(phase.icon + ' ' + phase.label, x + 16, y + 30, 20, '#e8f2fa', 'left', '800');
+  text('bite outlook: ' + outlook.word, x + w - 16, y + 30, 17, outlook.color, 'right', '700');
+  // tide gauge
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  roundRect(x + 16, y + 42, w - 32, 10, 5); ctx.fill();
+  const grad = ctx.createLinearGradient(x + 16, 0, x + w - 16, 0);
+  grad.addColorStop(0, '#2e7a96'); grad.addColorStop(1, '#5ab8f0');
+  ctx.fillStyle = grad;
+  roundRect(x + 16, y + 42, (w - 32) * tideHeight(), 10, 5); ctx.fill();
+  text(phase.note, x + 16, y + 72, 15.5, '#9fc0d8');
+  text(forecastLine(), x + 16, y + 92, 15.5, '#bcd8ea');
+}
+const coreDrawHUD2 = drawHUD;
+drawHUD = function () {
+  coreDrawHUD2();
+  drawTideBadge();
+};
+
 // ---- Screenshot staging (?shot=title|cast|reel|log) ----
 function stageShot(name) {
   state.coins = 186; state.catches = 7;
